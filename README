@@ -1,0 +1,191 @@
+# Linux System Metrics Logging with Daily Compression
+
+## 📌 Visão geral
+
+Este projeto implementa um **sistema simples de monitoramento de métricas**, geração de **logs diários contínuos** e **compactação automática** desses logs utilizando ferramentas padrão do Linux.
+
+Diferente de soluções prontas (como Prometheus ou logrotate), aqui todo o fluxo é **explícito**, didático e fácil de entender, sendo ideal para **estudo, portfólio e entrevistas técnicas**.
+
+---
+
+## 🎯 Objetivo do projeto
+
+* Coletar métricas do sistema (CPU, memória, disco e rede)
+* Salvar todas as medições em **um único arquivo de log por dia**
+* Manter o log ativo sendo escrito durante todo o dia
+* Compactar automaticamente o log **do dia anterior**, todos os dias às **09:00**
+* Organizar os arquivos compactados em pastas separadas por data
+
+---
+
+## 🧠 Arquitetura do projeto
+
+> 🔔 **Observação importante:** este projeto **usa cron**, porém **apenas para a etapa de compactação dos logs**. O coletor de métricas roda continuamente como um processo separado.
+
+O projeto é dividido em **dois componentes independentes**, seguindo boas práticas de sistemas Unix.
+
+### 1️⃣ Coletor de métricas (script contínuo)
+
+**Responsabilidade:**
+
+* Executar continuamente
+* Coletar métricas do sistema em intervalos regulares
+* Registrar as informações em um único arquivo de log diário
+
+Esse script:
+
+* **Não usa cron** (é executado como processo contínuo)
+* Não compacta arquivos
+* Apenas escreve logs
+
+> O uso de cron neste projeto é **exclusivo** para o script de compactação, não para o coletor de métricas.
+
+---
+
+### 2️⃣ Compactador de logs (cron job)
+
+**Responsabilidade:**
+
+* Executar uma vez por dia
+* Compactar o log completo do dia anterior
+* Organizar o arquivo compactado em uma pasta com a data correspondente
+
+Esse processo:
+
+* É executado via cron às 09:00
+* Não roda em loop
+* Não coleta métricas
+
+---
+
+## 📁 Estrutura de diretórios
+
+```
+/var/log/system_metrics/
+│
+├── metrics_YYYY-MM-DD.log        # Log ativo do dia
+│
+└── archive/
+    └── YYYY-MM-DD/
+        └── metrics_YYYY-MM-DD.tar.gz
+```
+
+---
+
+## 📜 Código — Coletor de métricas
+
+Abaixo está o script responsável por coletar métricas do sistema e salvar tudo em **um único log diário**.
+
+```bash
+#!/bin/bash
+
+LOG_DIR="/var/log/system_metrics"
+mkdir -p "$LOG_DIR"
+
+get_cpu_idle() {
+    top -bn1 | grep "Cpu(s)" | sed "s/.*, *\\([0-9.]*\\)%* id.*/\\1/"
+}
+
+get_mem_used_percent() {
+    free | awk '/Mem/ {printf "%.2f", $3/$2 * 100.0}'
+}
+
+get_disk_used_percent() {
+    df -h / | awk 'NR==2 {gsub("%","",$5); print $5}'
+}
+
+get_net_usage() {
+    sar -n DEV 1 1 | awk '/Average/ && $2 != "IFACE" {print "Rx:" $5 "kB/s Tx:" $6 "kB/s"; exit}'
+}
+
+while true; do
+    CURRENT_DATE=$(date +%Y-%m-%d)
+    LOG_FILE="$LOG_DIR/metrics_${CURRENT_DATE}.log"
+
+    if [ ! -s "$LOG_FILE" ]; then
+        echo "Timestamp | CPU Idle (%) | Mem Used (%) | Disk Used (%) | Network" >> "$LOG_FILE"
+    fi
+
+    TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
+    CPU_IDLE=$(get_cpu_idle)
+    MEM_USED=$(get_mem_used_percent)
+    DISK_USED=$(get_disk_used_percent)
+    NET_USAGE=$(get_net_usage)
+
+    echo "$TIMESTAMP | $CPU_IDLE | $MEM_USED | $DISK_USED | $NET_USAGE" >> "$LOG_FILE"
+
+    sleep 60
+done
+```
+
+### 🔍 O que esse script faz
+
+* Cria o diretório de logs caso não exista
+* Identifica automaticamente o **log do dia atual**
+* Coleta métricas a cada 60 segundos
+* Gera um único arquivo de log por dia
+* Troca automaticamente de arquivo quando a data muda
+
+---
+
+## 📦 Código — Compactação diária dos logs
+
+Este script é executado pelo **cron** e é responsável por compactar o log do dia anterior.
+
+```bash
+#!/bin/bash
+
+LOG_DIR="/var/log/system_metrics"
+ARCHIVE_DIR="$LOG_DIR/archive"
+YESTERDAY=$(date -d "yesterday" +%Y-%m-%d)
+
+SOURCE_LOG="$LOG_DIR/metrics_${YESTERDAY}.log"
+DEST_DIR="$ARCHIVE_DIR/$YESTERDAY"
+
+if [ -f "$SOURCE_LOG" ]; then
+    mkdir -p "$DEST_DIR"
+    tar -czf "$DEST_DIR/metrics_${YESTERDAY}.tar.gz" -C "$LOG_DIR" "metrics_${YESTERDAY}.log"
+    rm -f "$SOURCE_LOG"
+fi
+```
+
+---
+
+## ⏰ Agendamento com cron
+
+O compactador é executado diariamente às **09:00**:
+
+```
+0 9 * * * /caminho/para/compact_logs.sh
+```
+
+### Por que às 09:00?
+
+* O log do dia anterior já está completo
+* Evita compactar arquivos ainda em uso
+* Horário comum para tarefas administrativas
+
+---
+
+## 🛡️ Boas práticas aplicadas
+
+* Separação clara de responsabilidades
+* Nenhum arquivo é compactado enquanto está sendo escrito
+* Organização por data
+* Automação previsível
+* Fácil adaptação para políticas de retenção
+
+---
+
+## 🚀 Possíveis melhorias
+
+* Transformar o coletor em um serviço systemd
+* Implementar política de retenção (ex: remover arquivos com mais de 30 dias)
+* Enviar logs compactados para storage externo
+* Substituir a compactação manual por logrotate
+
+---
+
+## 🏁 Conclusão
+
+Este projeto demonstra, de forma prática, como implementar **monitoramento básico**, **geração de logs** e **rotação/compactação automática** em sistemas Linux, cobrindo conceitos fundamentais esperados de um **DevOps ou SysAdmin Júnior**.
